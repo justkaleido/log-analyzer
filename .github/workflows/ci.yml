@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest --cov=app --cov-report=term-missing
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t log-analyzer .
+      - name: Start the container and analyze a sample log
+        run: |
+          docker run -d --name analyzer -p 8000:8000 log-analyzer
+          curl --fail --silent --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8000/health
+          curl --fail --silent -F file=@tests/samples/pytest_failures.txt http://localhost:8000/analyze > report.json
+          python3 -c "import json; r = json.load(open('report.json')); assert len(r['failures']) == 5, r"
+      - if: failure()
+        run: docker logs analyzer
+
+  kubernetes:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t log-analyzer:0.1.0 .
+      - run: kind create cluster --wait 90s
+      - run: kind load docker-image log-analyzer:0.1.0
+      - run: kubectl apply -f k8s/
+      - run: kubectl rollout status deployment/log-analyzer --timeout=90s
+      - name: Analyze a sample log through the Service
+        run: |
+          kubectl port-forward service/log-analyzer 8000:80 &
+          curl --fail --silent --retry 10 --retry-all-errors --retry-delay 1 http://localhost:8000/health
+          curl --fail --silent -F file=@tests/samples/pytest_failures.txt http://localhost:8000/analyze > report.json
+          python3 -c "import json; r = json.load(open('report.json')); assert len(r['failures']) == 5, r"
+      - if: failure()
+        run: kubectl describe pods && kubectl logs -l app=log-analyzer --tail=50

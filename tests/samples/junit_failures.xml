@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="4" skipped="0" tests="7" time="0.038" timestamp="2026-12-25T22:05:39.935104+00:00" hostname="ci"><testcase classname="tests.test_checkout.TestCart" name="test_total" time="0.001"><failure message="assert 25 == 30&#10; +  where 25 = total([10, 20], discount=5)">self = &lt;test_checkout.TestCart object at 0x7effa08e6850&gt;
+
+    def test_total(self):
+&gt;       assert total([10, 20], discount=5) == 30
+E       assert 25 == 30
+E        +  where 25 = total([10, 20], discount=5)
+
+tests/test_checkout.py:23: AssertionError</failure></testcase><testcase classname="tests.test_checkout.TestCart" name="test_parse[{bad json}]" time="0.000"><failure message="json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)">self = &lt;test_checkout.TestCart object at 0x7effa08e6c10&gt;, raw = '{bad json}'
+
+    @pytest.mark.parametrize("raw", ["{bad json}", "[1, 2]"])
+    def test_parse(self, raw):
+&gt;       assert json.loads(raw)
+               ^^^^^^^^^^^^^^^
+
+tests/test_checkout.py:27: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.13/json/__init__.py:352: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.13/json/decoder.py:345: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;json.decoder.JSONDecoder object at 0x7effa14c8c20&gt;, s = '{bad json}'
+idx = 0
+
+    def raw_decode(self, s, idx=0):
+        """Decode a JSON document from ``s`` (a ``str`` beginning with
+        a JSON document) and return a 2-tuple of the Python
+        representation and the index in ``s`` where the document ended.
+    
+        This can be used to decode a JSON document from a string that may
+        have extraneous data at the end.
+    
+        """
+        try:
+&gt;           obj, end = self.scan_once(s, idx)
+                       ^^^^^^^^^^^^^^^^^^^^^^
+E           json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+
+/usr/local/lib/python3.13/json/decoder.py:361: JSONDecodeError</failure></testcase><testcase classname="tests.test_checkout.TestCart" name="test_parse[[1, 2]]" time="0.000" /><testcase classname="tests.test_checkout" name="test_config" time="0.000"><failure message="KeyError: 'timeout'">def test_config():
+&gt;       assert get_config()["timeout"] == 30
+               ^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'timeout'
+
+tests/test_checkout.py:31: KeyError</failure></testcase><testcase classname="tests.test_checkout" name="test_order_saved" time="0.000"><error message="failed on setup with &quot;ConnectionRefusedError: [Errno 111] Connection refused: db.test:5432&quot;">@pytest.fixture
+    def database():
+&gt;       raise ConnectionRefusedError("[Errno 111] Connection refused: db.test:5432")
+E       ConnectionRefusedError: [Errno 111] Connection refused: db.test:5432
+
+tests/test_checkout.py:18: ConnectionRefusedError</error></testcase><testcase classname="tests.test_checkout" name="test_ok" time="0.000" /><testcase classname="tests.test_checkout" name="test_diff" time="0.000"><failure message="AssertionError: assert {'a': 1, 'b': [1, 2]} == {'a': 1, 'b': [1, 3]}&#10;  &#10;  Omitting 1 identical items, use -vv to show&#10;  Differing items:&#10;  {'b': [1, 2]} != {'b': [1, 3]}&#10;  Use -v to get more diff">def test_diff():
+&gt;       assert {"a": 1, "b": [1, 2]} == {"a": 1, "b": [1, 3]}
+E       AssertionError: assert {'a': 1, 'b': [1, 2]} == {'a': 1, 'b': [1, 3]}
+E         
+E         Omitting 1 identical items, use -vv to show
+E         Differing items:
+E         {'b': [1, 2]} != {'b': [1, 3]}
+E         Use -v to get more diff
+
+tests/test_checkout.py:43: AssertionError</failure></testcase></testsuite></testsuites>

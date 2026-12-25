@@ -1,0 +1,8 @@
+# Settings that are not secret. The API key goes into a Secret instead, which
+# is created with a command (see the README) so that it never lands in Git.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: log-analyzer
+data:
+  ANALYZER_MODEL: claude-opus-5-6

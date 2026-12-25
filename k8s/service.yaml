@@ -1,0 +1,13 @@
+# One stable address in front of the pods. ClusterIP keeps it inside the
+# cluster, because the API has no login.
+apiVersion: v1
+kind: Service
+metadata:
+  name: log-analyzer
+spec:
+  type: ClusterIP
+  selector:
+    app: log-analyzer
+  ports:
+    - port: 80
+      targetPort: http
