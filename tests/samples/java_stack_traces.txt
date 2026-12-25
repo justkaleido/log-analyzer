@@ -1,0 +1,10 @@
+[INFO] Running com.shop.CartTest
+[ERROR] com.shop.CartTest.total  Time elapsed: 0.02 s  <<< ERROR!
+java.lang.IllegalStateException: cart is closed
+	at com.shop.Cart.add(Cart.java:42)
+	at com.shop.CartTest.total(CartTest.java:17)
+Caused by: java.net.ConnectException: Connection refused
+	at com.shop.Db.open(Db.java:9)
+	... 12 more
+[ERROR] org.opentest4j.AssertionFailedError: expected: <3> but was: <4>
+	at com.shop.CartTest.count(CartTest.java:30)

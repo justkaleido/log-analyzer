@@ -1,0 +1,121 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /tmp/gen
+plugins: anyio-4.16.0, cov-7.1.0
+collected 7 items / 1 error
+
+t2/test_more.py FEFuuFFFxs                                               [100%]
+
+==================================== ERRORS ====================================
+______________________ ERROR collecting t2/test_broken.py ______________________
+ImportError while importing test module '/tmp/gen/t2/test_broken.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.13/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+t2/test_broken.py:1: in <module>
+    import nope_module
+E   ModuleNotFoundError: No module named 'nope_module'
+________________________ ERROR at teardown of test_both ________________________
+
+    @pytest.fixture
+    def td():
+        yield 1
+>       raise RuntimeError("teardown broke")
+E       RuntimeError: teardown broke
+
+t2/test_more.py:5: RuntimeError
+----------------------------- Captured stdout call -----------------------------
+==== my banner ====
+___ not a heading ___
+------------------------------ Captured log call -------------------------------
+ERROR    root:test_more.py:9 password=hunter2
+=================================== FAILURES ===================================
+__________________________________ test_both ___________________________________
+
+td = 1
+
+    def test_both(td):
+        print("==== my banner ====")
+        print("___ not a heading ___")
+        logging.error("password=hunter2")
+>       assert 0
+E       assert 0
+
+t2/test_more.py:10: AssertionError
+----------------------------- Captured stdout call -----------------------------
+==== my banner ====
+___ not a heading ___
+------------------------------ Captured log call -------------------------------
+ERROR    root:test_more.py:9 password=hunter2
+__________________________________ test_chain __________________________________
+
+    def test_chain():
+        try:
+>           {}["a"]
+E           KeyError: 'a'
+
+t2/test_more.py:13: KeyError
+
+The above exception was the direct cause of the following exception:
+
+    def test_chain():
+        try:
+            {}["a"]
+        except KeyError as e:
+>           raise ValueError("wrapped") from e
+E           ValueError: wrapped
+
+t2/test_more.py:15: ValueError
+_____________________________ test_sub [msg] (i=0) _____________________________
+
+subtests = <_pytest.subtests.Subtests object at 0x7fe742918ad0>
+
+    def test_sub(subtests):
+        for i in range(3):
+            with subtests.test("msg", i=i):
+>               assert i == 1
+E               assert 0 == 1
+
+t2/test_more.py:19: AssertionError
+_____________________________ test_sub [msg] (i=2) _____________________________
+
+subtests = <_pytest.subtests.Subtests object at 0x7fe742918ad0>
+
+    def test_sub(subtests):
+        for i in range(3):
+            with subtests.test("msg", i=i):
+>               assert i == 1
+E               assert 2 == 1
+
+t2/test_more.py:19: AssertionError
+___________________________________ test_sub ___________________________________
+contains 2 failed subtests
+________________________________ TestU.test_eq _________________________________
+
+self = <test_more.TestU testMethod=test_eq>
+
+    def test_eq(self):
+>       self.assertEqual(1, 2)
+E       AssertionError: 1 != 2
+
+t2/test_more.py:22: AssertionError
+__________________________________ test_fail ___________________________________
+
+>   def test_fail(): pytest.fail("custom reason")
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: custom reason
+
+t2/test_more.py:23: Failed
+=========================== short test summary info ============================
+FAILED t2/test_more.py::test_both - assert 0
+FAILED t2/test_more.py::test_chain - ValueError: wrapped
+SUBFAILED[msg] (i=0) t2/test_more.py::test_sub - assert 0 == 1
+SUBFAILED[msg] (i=2) t2/test_more.py::test_sub - assert 2 == 1
+FAILED t2/test_more.py::test_sub - contains 2 failed subtests
+FAILED t2/test_more.py::TestU::test_eq - AssertionError: 1 != 2
+FAILED t2/test_more.py::test_fail - Failed: custom reason
+ERROR t2/test_broken.py
+ERROR t2/test_more.py::test_both - RuntimeError: teardown broke
+============== 7 failed, 1 skipped, 1 xfailed, 2 errors in 0.03s ===============

@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "a.py", line 3, in <module>
+    {}["a"]
+KeyError: 'a'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "b.py", line 5, in <module>
+    raise ValueError("wrapped") from e
+ValueError: wrapped

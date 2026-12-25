@@ -1,0 +1,296 @@
+"""Find failing tests in a log using plain rules.
+
+Order matters: the most structured format is tried first, and stack traces are
+the last resort because they carry no test names.
+"""
+
+import re
+from collections import Counter
+
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
+
+from app.models import Failure, ParsedLog
+
+MAX_EXCERPT_LINES = 120
+MAX_EXCERPT_CHARS = 8_000
+
+
+class InvalidLog(ValueError):
+    """The file claims to be a format we know, but cannot be read as one."""
+
+
+def parse_log(text: str) -> ParsedLog:
+    if re.match(r"\s*(<\?xml|<testsuites?\b)", text):
+        return parse_junit_xml(text)
+    if looks_like_pytest(text):
+        return parse_pytest(text)
+    return parse_stack_traces(text)
+
+
+def shorten(text: str) -> str:
+    """Keep the start and the end: setup is at the top, the error at the bottom."""
+    lines = text.strip("\n").split("\n")
+    if len(lines) > MAX_EXCERPT_LINES:
+        half = MAX_EXCERPT_LINES // 2
+        omitted = len(lines) - 2 * half
+        lines = [*lines[:half], f"... [{omitted} lines omitted] ...", *lines[-half:]]
+    text = "\n".join(lines)
+    if len(text) > MAX_EXCERPT_CHARS:
+        half = MAX_EXCERPT_CHARS // 2
+        omitted = len(text) - 2 * half
+        text = f"{text[:half]}\n... [{omitted} characters omitted] ...\n{text[-half:]}"
+    return text
+
+
+# --- JUnit XML ---------------------------------------------------------------
+
+
+def parse_junit_xml(text: str) -> ParsedLog:
+    try:
+        # The text is already decoded, so an encoding declaration would be wrong.
+        root = ElementTree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", text))
+    except (ElementTree.ParseError, DefusedXmlException) as error:
+        raise InvalidLog(f"This looks like XML but cannot be read: {error}") from error
+
+    failures = []
+    cases = list(root.iter("testcase"))
+    for case in cases:
+        problems = [*case.findall("failure"), *case.findall("error")]
+        for problem in problems:
+            details = (problem.text or "").strip("\n")
+            message = problem.get("message") or (details.strip().split("\n") or [""])[0]
+            name = case.get("name") or "unnamed test"
+            if case.get("classname"):
+                name = f"{case.get('classname')}.{name}"
+            line = case.get("line") or ""
+            failures.append(
+                Failure(
+                    id=f"F{len(failures) + 1}",
+                    test_name=name,
+                    error_type=problem.get("type") or error_type_of(message),
+                    message=message.split("\n")[0],
+                    file=case.get("file"),
+                    line=int(line) if line.isdigit() else None,
+                    excerpt=shorten(details or message),
+                )
+            )
+
+    if failures:
+        return ParsedLog(format="junit_xml", outcome="failures_found", failures=failures)
+
+    # A suite can fail outside any test, for example while starting up.
+    suites = [root, *root.iter("testsuite")]
+    if any(suite.get(key, "0") not in ("", "0") for suite in suites for key in ("failures", "errors")):
+        warning = "The report counts failures or errors, but does not say which tests they belong to."
+    elif not any(case.find("skipped") is None for case in cases):
+        warning = "The report contains no tests that ran, so there is nothing to judge."
+    else:
+        return ParsedLog(format="junit_xml", outcome="passed")
+    return ParsedLog(format="junit_xml", outcome="unrecognized", warnings=[warning])
+
+
+def error_type_of(message: str) -> str:
+    # pytest shortens `AssertionError: assert 1 == 2` to `assert 1 == 2`.
+    if message.startswith("assert "):
+        return "AssertionError"
+    match = re.search(r"\b((?:\w+\.)*\w*(?:Error|Exception|Failure|Failed))\b", message)
+    return match.group(1) if match else "Unknown"
+
+
+# --- pytest console output ---------------------------------------------------
+
+PYTEST_TOTALS = re.compile(
+    r"^=*\s*((?=.*(?:passed|failed|errors?|skipped|deselected|no tests ran))"
+    r"(?:no tests ran|\d+ [a-z ]+?)(?:, \d+ [a-z ]+?)*) in [\d.]+s\b.*$",
+    re.MULTILINE,
+)
+PYTEST_SECTION = re.compile(
+    r"^=+ (?:(FAILURES|ERRORS)|(?:PASSES|XPASSES|warnings summary.*|short test summary info|"
+    r"slowest .*|tests coverage|rerun test summary info|\d+ (?:failed|passed|error).*)) =+$"
+)
+PYTEST_HEADING = re.compile(r"^_+ (?![_ ]+$)(.+?) _+$")
+PYTEST_LOCATION = re.compile(r"^(\S.*?\.py):(\d+): ")
+LIBRARY_PATH = re.compile(r"site-packages|[/\\]lib[/\\]python|[/\\]Lib[/\\]|^<frozen")
+PYTEST_ERROR_LINE = re.compile(r"^E   +(\S.*)$")
+CHAINED_ERROR = re.compile(
+    r"^(?:The above exception was the direct cause of|During handling of the above exception)"
+)
+PYTEST_SUMMARY_LINE = re.compile(r"^(FAILED|ERROR) (\S+\.py\S*(?:\[.*?\])?)(?: - (.*))?$")
+
+
+def looks_like_pytest(text: str) -> bool:
+    return bool(
+        re.search(r"^=+ (test session starts|FAILURES|ERRORS) =+$", text, re.MULTILINE)
+        or PYTEST_TOTALS.search(text)
+    )
+
+
+def parse_pytest(text: str) -> ParsedLog:
+    failures = []
+    explained: Counter[str] = Counter()
+    for heading, block in pytest_blocks(text):
+        failures.append(pytest_failure(f"F{len(failures) + 1}", heading, block))
+        explained[re.sub(r"^ERROR (at \w+ of|collecting) ", "", heading)] += 1
+
+    # `--tb=no` and `--tb=line` leave some failures only in the short summary.
+    for line in text.split("\n"):
+        if match := PYTEST_SUMMARY_LINE.match(line):
+            path, _, test = match.group(2).partition("::")
+            name = test.replace("::", ".") or path
+            if explained[name]:
+                explained[name] -= 1
+                continue
+            message = match.group(3) or ""
+            failures.append(
+                Failure(
+                    id=f"F{len(failures) + 1}",
+                    test_name=name,
+                    error_type=error_type_of(message),
+                    message=message,
+                    file=path,
+                    excerpt=line,
+                )
+            )
+
+    totals = PYTEST_TOTALS.findall(text)
+    if not totals:
+        warnings = ["The log has no final pytest totals line, so the run may have been cut short."]
+        outcome = "failures_found" if failures else "unrecognized"
+        return ParsedLog(format="pytest", outcome=outcome, failures=failures, warnings=warnings)
+
+    # pytest's own count is an independent check on this parser.
+    counts = {word.rstrip("s"): int(n) for n, word in re.findall(r"(\d+) ([a-z ]+)", totals[-1])}
+    expected = counts.get("failed", 0) + counts.get("error", 0)
+    warnings = []
+    if expected != len(failures):
+        warnings.append(
+            f"pytest reported {expected} failures or errors, but {len(failures)} were found in the log."
+        )
+    if failures:
+        outcome = "failures_found"
+    elif expected == 0 and counts.get("passed", 0) > 0:
+        outcome = "passed"
+    else:
+        outcome = "unrecognized"
+        warnings = warnings or ["No test passed or failed in this run, so there is nothing to judge."]
+    return ParsedLog(format="pytest", outcome=outcome, failures=failures, warnings=warnings)
+
+
+def pytest_blocks(text: str) -> list[tuple[str, list[str]]]:
+    """Split the FAILURES and ERRORS sections into (heading, lines) pairs."""
+    blocks: list[tuple[str, list[str]]] = []
+    inside = False
+    width = 0
+    current: list[str] | None = None
+    for line in text.split("\n"):
+        if section := PYTEST_SECTION.match(line):
+            inside = section.group(1) is not None
+            width = len(line)
+            current = None
+        # pytest pads headings to the full width; a test's own output rarely does.
+        elif inside and len(line) >= width - 1 and (heading := PYTEST_HEADING.match(line)):
+            current = []
+            blocks.append((heading.group(1), current))
+        elif current is not None:
+            current.append(line)
+    return blocks
+
+
+def pytest_failure(failure_id: str, heading: str, block: list[str]) -> Failure:
+    # After "raise X from Y", pytest prints Y first. X is what failed the test.
+    chain_starts = [i for i, line in enumerate(block) if CHAINED_ERROR.match(line)]
+    final_error = block[chain_starts[-1] :] if chain_starts else block
+    error_lines = [m.group(1) for line in final_error if (m := PYTEST_ERROR_LINE.match(line))]
+    places = [(m.group(1), int(m.group(2))) for line in block if (m := PYTEST_LOCATION.match(line))]
+    if error_lines:
+        message = error_lines[0]
+        error_type = error_type_of(message)
+    else:  # `--tb=native` prints an ordinary Python traceback
+        trace = PYTHON_TRACE.search("\n".join(final_error))
+        message = (trace.group("message") or "") if trace else ""
+        error_type = trace.group("error") if trace else "Unknown"
+        places = [(file, int(line)) for file, line in PYTHON_FRAME.findall("\n".join(block))]
+    # The last place is where the error was raised, but a line inside a library
+    # is less useful than the last line of the project's own code.
+    own_code = [place for place in places if not LIBRARY_PATH.search(place[0])]
+    file, line = (own_code or places or [(None, None)])[-1]
+    return Failure(
+        id=failure_id,
+        test_name=heading,
+        error_type=error_type,
+        message=message,
+        file=file,
+        line=line,
+        excerpt=shorten("\n".join(block)),
+    )
+
+
+# --- Bare Python and Java stack traces ---------------------------------------
+
+# `++` never gives text back once matched. Without it, a crafted 1 MB log could
+# keep these patterns busy for hours.
+PYTHON_TRACE = re.compile(
+    r"^Traceback \(most recent call last\):\n(?:[ \t].*\n|\n)++(?P<error>[\w.]+)(?:: (?P<message>.*))?$",
+    re.MULTILINE,
+)
+JAVA_TRACE = re.compile(
+    r"^(?:\[ERROR\] )?(?:Exception in thread \"[^\"]*\" )?"
+    r"(?P<error>(?:\w+\.)+\w*(?:Error|Exception|Failure)\w*)(?:: (?P<message>.*))?\n"
+    r"(?:.*\n){0,20}?"  # the rest of a message that spans several lines
+    r"(?:[ \t]++at .+(?:\n|$)|[ \t]*+\.\.\. \d+ more(?:\n|$)|Caused by: .*(?:\n|$))++",
+    re.MULTILINE,
+)
+PYTHON_FRAME = re.compile(r'File "(.+?)", line (\d+)')
+JAVA_FRAME = re.compile(r"at .*\((\w+\.(?:java|kt|scala)):(\d+)\)")
+
+
+def parse_stack_traces(text: str) -> ParsedLog:
+    failures = []
+    for trace in python_traces(text):
+        error = list(PYTHON_TRACE.finditer(trace))[-1]
+        frames = PYTHON_FRAME.findall(error.group(0))
+        # Python prints the raising frame last, Java prints it first.
+        failures.append(trace_failure(len(failures) + 1, error, trace, frames[-1:]))
+    for match in JAVA_TRACE.finditer(text):
+        frames = JAVA_FRAME.findall(match.group(0))
+        failures.append(trace_failure(len(failures) + 1, match, match.group(0), frames[:1]))
+    if failures:
+        return ParsedLog(
+            format="stack_trace",
+            outcome="failures_found",
+            failures=failures,
+            warnings=["Only stack traces were found, so test names are unknown."],
+        )
+    return ParsedLog(
+        format="unknown",
+        outcome="unrecognized",
+        warnings=[
+            "No known test output was found. This does not mean the tests passed. "
+            "Upload pytest output or a JUnit XML report."
+        ],
+    )
+
+
+def python_traces(text: str) -> list[str]:
+    """Return each traceback, keeping chained ones ("raise X from Y") together."""
+    spans: list[tuple[int, int]] = []
+    for match in PYTHON_TRACE.finditer(text):
+        between = text[spans[-1][1] : match.start()].strip() if spans else ""
+        if CHAINED_ERROR.match(between) and "\n" not in between:
+            spans[-1] = (spans[-1][0], match.end())
+        else:
+            spans.append(match.span())
+    return [text[start:end] for start, end in spans]
+
+
+def trace_failure(number: int, error: re.Match, excerpt: str, place: list[tuple[str, str]]) -> Failure:
+    return Failure(
+        id=f"F{number}",
+        test_name="unknown test",
+        error_type=error.group("error"),
+        message=error.group("message") or "",
+        file=place[0][0] if place else None,
+        line=int(place[0][1]) if place else None,
+        excerpt=shorten(excerpt),
+    )
