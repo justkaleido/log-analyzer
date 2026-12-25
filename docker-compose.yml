@@ -1,0 +1,11 @@
+services:
+  analyzer:
+    build: .
+    ports:
+      # Only reachable from this computer. The API has no login.
+      - "127.0.0.1:8000:8000"
+    environment:
+      # Taken from your shell or from a .env file next to this one.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANALYZER_MODEL: ${ANALYZER_MODEL:-}
+    restart: unless-stopped
