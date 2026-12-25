@@ -91,6 +91,7 @@ def test_junit_xml_failures_and_errors():
         "ConnectionRefusedError",
         "AssertionError",
     ]
+    assert [f.line for f in result.failures] == [23, 27, 31, 18, 43]
 
 
 # "No failures found" must never be reported as "passed" without proof.

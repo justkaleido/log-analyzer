@@ -63,15 +63,15 @@ def parse_junit_xml(text: str) -> ParsedLog:
             name = case.get("name") or "unnamed test"
             if case.get("classname"):
                 name = f"{case.get('classname')}.{name}"
-            line = case.get("line") or ""
+            file, line = junit_place(case, details)
             failures.append(
                 Failure(
                     id=f"F{len(failures) + 1}",
                     test_name=name,
                     error_type=problem.get("type") or error_type_of(message),
                     message=message.split("\n")[0],
-                    file=case.get("file"),
-                    line=int(line) if line.isdigit() else None,
+                    file=file,
+                    line=line,
                     excerpt=shorten(details or message),
                 )
             )
@@ -88,6 +88,31 @@ def parse_junit_xml(text: str) -> ParsedLog:
     else:
         return ParsedLog(format="junit_xml", outcome="passed")
     return ParsedLog(format="junit_xml", outcome="unrecognized", warnings=[warning])
+
+
+def junit_place(case, details: str) -> tuple[str | None, int | None]:
+    """Most tools leave the line out of the report, but the stack trace has it."""
+    if places := pytest_places(details.split("\n")) or python_places(details):
+        return best_place(places)
+    if java := JAVA_FRAME.search(details):
+        return java.group(1), int(java.group(2))
+    line = case.get("line") or ""
+    return case.get("file"), int(line) if line.isdigit() else None
+
+
+def pytest_places(lines: list[str]) -> list[tuple[str, int]]:
+    return [(m.group(1), int(m.group(2))) for line in lines if (m := PYTEST_LOCATION.match(line))]
+
+
+def python_places(text: str) -> list[tuple[str, int]]:
+    return [(file, int(line)) for file, line in PYTHON_FRAME.findall(text)]
+
+
+def best_place(places: list[tuple[str, int]]) -> tuple[str | None, int | None]:
+    """The last place is where the error was raised. A line inside a library is
+    less useful than the last line of the project's own code."""
+    own_code = [place for place in places if not LIBRARY_PATH.search(place[0])]
+    return (own_code or places or [(None, None)])[-1]
 
 
 def error_type_of(message: str) -> str:
@@ -202,7 +227,7 @@ def pytest_failure(failure_id: str, heading: str, block: list[str]) -> Failure:
     chain_starts = [i for i, line in enumerate(block) if CHAINED_ERROR.match(line)]
     final_error = block[chain_starts[-1] :] if chain_starts else block
     error_lines = [m.group(1) for line in final_error if (m := PYTEST_ERROR_LINE.match(line))]
-    places = [(m.group(1), int(m.group(2))) for line in block if (m := PYTEST_LOCATION.match(line))]
+    places = pytest_places(block)
     if error_lines:
         message = error_lines[0]
         error_type = error_type_of(message)
@@ -210,11 +235,8 @@ def pytest_failure(failure_id: str, heading: str, block: list[str]) -> Failure:
         trace = PYTHON_TRACE.search("\n".join(final_error))
         message = (trace.group("message") or "") if trace else ""
         error_type = trace.group("error") if trace else "Unknown"
-        places = [(file, int(line)) for file, line in PYTHON_FRAME.findall("\n".join(block))]
-    # The last place is where the error was raised, but a line inside a library
-    # is less useful than the last line of the project's own code.
-    own_code = [place for place in places if not LIBRARY_PATH.search(place[0])]
-    file, line = (own_code or places or [(None, None)])[-1]
+        places = python_places("\n".join(final_error))
+    file, line = best_place(places)
     return Failure(
         id=failure_id,
         test_name=heading,
@@ -249,12 +271,12 @@ def parse_stack_traces(text: str) -> ParsedLog:
     failures = []
     for trace in python_traces(text):
         error = list(PYTHON_TRACE.finditer(trace))[-1]
-        frames = PYTHON_FRAME.findall(error.group(0))
-        # Python prints the raising frame last, Java prints it first.
-        failures.append(trace_failure(len(failures) + 1, error, trace, frames[-1:]))
+        place = best_place(python_places(error.group(0)))
+        failures.append(trace_failure(len(failures) + 1, error, trace, place))
     for match in JAVA_TRACE.finditer(text):
-        frames = JAVA_FRAME.findall(match.group(0))
-        failures.append(trace_failure(len(failures) + 1, match, match.group(0), frames[:1]))
+        frame = JAVA_FRAME.search(match.group(0))  # Java prints the raising frame first
+        place = (frame.group(1), int(frame.group(2))) if frame else (None, None)
+        failures.append(trace_failure(len(failures) + 1, match, match.group(0), place))
     if failures:
         return ParsedLog(
             format="stack_trace",
@@ -284,13 +306,15 @@ def python_traces(text: str) -> list[str]:
     return [text[start:end] for start, end in spans]
 
 
-def trace_failure(number: int, error: re.Match, excerpt: str, place: list[tuple[str, str]]) -> Failure:
+def trace_failure(
+    number: int, error: re.Match, excerpt: str, place: tuple[str | None, int | None]
+) -> Failure:
     return Failure(
         id=f"F{number}",
         test_name="unknown test",
         error_type=error.group("error"),
         message=error.group("message") or "",
-        file=place[0][0] if place else None,
-        line=int(place[0][1]) if place else None,
+        file=place[0],
+        line=place[1],
         excerpt=shorten(excerpt),
     )

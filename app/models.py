@@ -24,3 +24,29 @@ class ParsedLog(BaseModel):
     outcome: Literal["failures_found", "passed", "unrecognized"]
     failures: list[Failure] = []
     warnings: list[str] = []
+
+
+class Explanation(BaseModel):
+    """The AI's opinion about one or more failures that share the same error."""
+
+    failure_ids: list[str]
+    category: Literal["product_bug", "test_bug", "environment", "unknown"]
+    likely_cause: str
+    suggested_fix: str
+    confidence: Literal["low", "medium", "high"]
+    evidence: list[str] = Field(description="Log lines the AI says support its explanation")
+    invented_evidence: list[str] = Field(description="Lines the AI quoted that are not in the log")
+    trusted: bool = Field(
+        description="False if a quote was invented or none was given. True does not prove the cause is right."
+    )
+
+
+class Analysis(BaseModel):
+    status: Literal["done", "skipped", "failed"]
+    detail: str | None = None
+    model: str | None = None
+    explanations: list[Explanation] = []
+
+
+class Report(ParsedLog):
+    analysis: Analysis
