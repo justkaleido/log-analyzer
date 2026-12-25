@@ -15,10 +15,10 @@ _RULES = [
     ),
     (re.compile(r"\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,})"), HIDDEN),
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), HIDDEN),
-    (re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]*"), HIDDEN),
+    (re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]*"), HIDDEN),
     (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{8,}"), rf"\1 {HIDDEN}"),
     # user:password@host inside a URL
-    (re.compile(r"(\w+://[^\s:/@]*:)[^\s/@]+(@)"), rf"\1{HIDDEN}\2"),
+    (re.compile(r"(\b\w+://[^\s:/@]*:)[^\s/@]+(@)"), rf"\1{HIDDEN}\2"),
     # password=..., "api_key": "...", DB_TOKEN: ... but not a comparison such as token == x
     (
         re.compile(

@@ -11,9 +11,11 @@ from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 from app.models import Failure, ParsedLog
+from app.redact import redact
 
 MAX_EXCERPT_LINES = 120
 MAX_EXCERPT_CHARS = 8_000
+MAX_LINE_CHARS = 1_000
 
 
 class InvalidLog(ValueError):
@@ -23,9 +25,25 @@ class InvalidLog(ValueError):
 def parse_log(text: str) -> ParsedLog:
     if re.match(r"\s*(<\?xml|<testsuites?\b)", text):
         return parse_junit_xml(text)
+    text = clip_long_lines(text)
     if looks_like_pytest(text):
         return parse_pytest(text)
     return parse_stack_traces(text)
+
+
+def clip_long_lines(text: str) -> str:
+    """One giant line would make the patterns below very slow."""
+    return re.sub(rf"(?m)^(.{{{MAX_LINE_CHARS}}}).+$", r"\1 [line cut]", text)
+
+
+def clean_line(text: str) -> str:
+    return redact(clip_long_lines(text.split("\n")[0]))
+
+
+def clean_excerpt(text: str) -> str:
+    # Hide secrets before shortening: cutting a private key in half would
+    # remove the header that makes it recognisable.
+    return shorten(redact(clip_long_lines(text)))
 
 
 def shorten(text: str) -> str:
@@ -59,7 +77,7 @@ def parse_junit_xml(text: str) -> ParsedLog:
         problems = [*case.findall("failure"), *case.findall("error")]
         for problem in problems:
             details = (problem.text or "").strip("\n")
-            message = problem.get("message") or (details.strip().split("\n") or [""])[0]
+            message = clean_line(problem.get("message") or details.strip())
             name = case.get("name") or "unnamed test"
             if case.get("classname"):
                 name = f"{case.get('classname')}.{name}"
@@ -67,12 +85,12 @@ def parse_junit_xml(text: str) -> ParsedLog:
             failures.append(
                 Failure(
                     id=f"F{len(failures) + 1}",
-                    test_name=name,
+                    test_name=clean_line(name),
                     error_type=problem.get("type") or error_type_of(message),
-                    message=message.split("\n")[0],
+                    message=message,
                     file=file,
                     line=line,
-                    excerpt=shorten(details or message),
+                    excerpt=clean_excerpt(details) or message,
                 )
             )
 
@@ -141,7 +159,7 @@ PYTEST_ERROR_LINE = re.compile(r"^E   +(\S.*)$")
 CHAINED_ERROR = re.compile(
     r"^(?:The above exception was the direct cause of|During handling of the above exception)"
 )
-PYTEST_SUMMARY_LINE = re.compile(r"^(FAILED|ERROR) (\S+\.py\S*(?:\[.*?\])?)(?: - (.*))?$")
+PYTEST_SUMMARY_LINE = re.compile(r"^(?:FAILED|ERROR) (.+)$")
 
 
 def looks_like_pytest(text: str) -> bool:
@@ -161,20 +179,22 @@ def parse_pytest(text: str) -> ParsedLog:
     # `--tb=no` and `--tb=line` leave some failures only in the short summary.
     for line in text.split("\n"):
         if match := PYTEST_SUMMARY_LINE.match(line):
-            path, _, test = match.group(2).partition("::")
+            test_id, _, message = match.group(1).partition(" - ")
+            path, _, test = test_id.partition("::")
+            if " " in path or not path.endswith(".py"):
+                continue
             name = test.replace("::", ".") or path
             if explained[name]:
                 explained[name] -= 1
                 continue
-            message = match.group(3) or ""
             failures.append(
                 Failure(
                     id=f"F{len(failures) + 1}",
-                    test_name=name,
+                    test_name=redact(name),
                     error_type=error_type_of(message),
-                    message=message,
+                    message=redact(message),
                     file=path,
-                    excerpt=line,
+                    excerpt=redact(line),
                 )
             )
 
@@ -239,12 +259,12 @@ def pytest_failure(failure_id: str, heading: str, block: list[str]) -> Failure:
     file, line = best_place(places)
     return Failure(
         id=failure_id,
-        test_name=heading,
+        test_name=redact(heading),
         error_type=error_type,
-        message=message,
+        message=redact(message),
         file=file,
         line=line,
-        excerpt=shorten("\n".join(block)),
+        excerpt=clean_excerpt("\n".join(block)),
     )
 
 
@@ -313,8 +333,8 @@ def trace_failure(
         id=f"F{number}",
         test_name="unknown test",
         error_type=error.group("error"),
-        message=error.group("message") or "",
+        message=redact(error.group("message") or ""),
         file=place[0],
         line=place[1],
-        excerpt=shorten(excerpt),
+        excerpt=clean_excerpt(excerpt),
     )

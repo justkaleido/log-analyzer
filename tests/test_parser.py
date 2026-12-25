@@ -155,7 +155,18 @@ def test_hostile_log_does_not_hang_the_parser():
     started = time.perf_counter()
     parse_log("Traceback (most recent call last):\n" * 1_000 + "    x\n" * 100_000)
     parse_log("a.bException: x\n" * 100_000)
+    parse_log("=== test session starts ===\nFAILED " + "a.py" * 20_000 + " x x")
+    for text in ("eyJ-" * 100_000, "a." * 200_000, "a" * 1_000_000):
+        parse_log(
+            f'<testsuite><testcase name="t"><failure message="{text}">{text}</failure></testcase></testsuite>'
+        )
     assert time.perf_counter() - started < 5
+
+
+def test_private_key_in_a_long_excerpt_is_hidden_completely():
+    key = "-----BEGIN PRIVATE KEY-----\n" + "KEYBODY\n" * 300 + "-----END PRIVATE KEY-----"
+    report = f'<testsuite><testcase name="t"><failure message="x">{key}</failure></testcase></testsuite>'
+    assert "KEYBODY" not in parse_log(report).failures[0].excerpt
 
 
 def test_long_excerpts_keep_start_and_end_and_say_what_was_dropped():

@@ -8,7 +8,6 @@ from app.decode import decode_log
 from app.explain import explain as explain_failures
 from app.models import Analysis, Report
 from app.parser import InvalidLog, parse_log
-from app.redact import redact
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
@@ -37,11 +36,6 @@ def analyze(
         parsed = parse_log(text)
     except InvalidLog as error:
         raise HTTPException(422, str(error)) from error
-
-    for failure in parsed.failures:
-        failure.test_name = redact(failure.test_name)
-        failure.message = redact(failure.message)
-        failure.excerpt = redact(failure.excerpt)
 
     if explain:
         analysis = explain_failures(parsed.failures)
