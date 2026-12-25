@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from app.decode import decode_log
-from app.parser import InvalidLog, parse_log, shorten
+from app.parser import MAX_FAILURES, InvalidLog, parse_log, shorten
 
 SAMPLES = Path(__file__).parent / "samples"
 
@@ -167,6 +167,21 @@ def test_private_key_in_a_long_excerpt_is_hidden_completely():
     key = "-----BEGIN PRIVATE KEY-----\n" + "KEYBODY\n" * 300 + "-----END PRIVATE KEY-----"
     report = f'<testsuite><testcase name="t"><failure message="x">{key}</failure></testcase></testsuite>'
     assert "KEYBODY" not in parse_log(report).failures[0].excerpt
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<testsuite>" + '<testcase name="t"><failure message="no"/></testcase>' * 1_200 + "</testsuite>",
+        "=== FAILURES ===\n" + "________ t ________\nE   KeyError: 1\n" * 1_200 + "=== 1200 failed in 1s ===",
+        "Traceback (most recent call last):\n  boom\nKeyError: 1\n" * 1_200,
+    ],
+    ids=["junit", "pytest", "stack-traces"],
+)
+def test_only_the_first_failures_are_kept_but_all_are_counted(text):
+    result = parse_log(text)
+    assert len(result.failures) == MAX_FAILURES
+    assert result.warnings[-1] == f"Only the first {MAX_FAILURES} of 1200 failures are listed."
 
 
 def test_long_excerpts_keep_start_and_end_and_say_what_was_dropped():

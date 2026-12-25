@@ -6,6 +6,8 @@ the last resort because they carry no test names.
 
 import re
 from collections import Counter
+from collections.abc import Callable
+from functools import partial
 
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
@@ -16,10 +18,33 @@ from app.redact import redact
 MAX_EXCERPT_LINES = 120
 MAX_EXCERPT_CHARS = 8_000
 MAX_LINE_CHARS = 1_000
+MAX_FAILURES = 500
 
 
 class InvalidLog(ValueError):
     """The file claims to be a format we know, but cannot be read as one."""
+
+
+class Found:
+    """Counts every failure, but keeps only the first ones.
+
+    A 5 MB log can hold over 100,000 tiny failures. Keeping them all needs
+    hundreds of megabytes and helps nobody.
+    """
+
+    def __init__(self) -> None:
+        self.failures: list[Failure] = []
+        self.total = 0
+
+    def add(self, build: Callable[[str], Failure]) -> None:
+        self.total += 1
+        if self.total <= MAX_FAILURES:
+            self.failures.append(build(f"F{self.total}"))
+
+    def warnings(self) -> list[str]:
+        if self.total <= MAX_FAILURES:
+            return []
+        return [f"Only the first {MAX_FAILURES} of {self.total} failures are listed."]
 
 
 def parse_log(text: str) -> ParsedLog:
@@ -71,31 +96,18 @@ def parse_junit_xml(text: str) -> ParsedLog:
     except (ElementTree.ParseError, DefusedXmlException) as error:
         raise InvalidLog(f"This looks like XML but cannot be read: {error}") from error
 
-    failures = []
+    found = Found()
     cases = list(root.iter("testcase"))
     for case in cases:
-        problems = [*case.findall("failure"), *case.findall("error")]
-        for problem in problems:
-            details = (problem.text or "").strip("\n")
-            message = clean_line(problem.get("message") or details.strip())
-            name = case.get("name") or "unnamed test"
-            if case.get("classname"):
-                name = f"{case.get('classname')}.{name}"
-            file, line = junit_place(case, details)
-            failures.append(
-                Failure(
-                    id=f"F{len(failures) + 1}",
-                    test_name=clean_line(name),
-                    error_type=problem.get("type") or error_type_of(message),
-                    message=message,
-                    file=file,
-                    line=line,
-                    excerpt=clean_excerpt(details) or message,
-                )
-            )
-
-    if failures:
-        return ParsedLog(format="junit_xml", outcome="failures_found", failures=failures)
+        for problem in [*case.findall("failure"), *case.findall("error")]:
+            found.add(partial(junit_failure, case=case, problem=problem))
+    if found.total:
+        return ParsedLog(
+            format="junit_xml",
+            outcome="failures_found",
+            failures=found.failures,
+            warnings=found.warnings(),
+        )
 
     # A suite can fail outside any test, for example while starting up.
     suites = [root, *root.iter("testsuite")]
@@ -106,6 +118,24 @@ def parse_junit_xml(text: str) -> ParsedLog:
     else:
         return ParsedLog(format="junit_xml", outcome="passed")
     return ParsedLog(format="junit_xml", outcome="unrecognized", warnings=[warning])
+
+
+def junit_failure(failure_id: str, case, problem) -> Failure:
+    details = (problem.text or "").strip("\n")
+    message = clean_line(problem.get("message") or details.strip())
+    name = case.get("name") or "unnamed test"
+    if case.get("classname"):
+        name = f"{case.get('classname')}.{name}"
+    file, line = junit_place(case, details)
+    return Failure(
+        id=failure_id,
+        test_name=clean_line(name),
+        error_type=problem.get("type") or error_type_of(message),
+        message=message,
+        file=file,
+        line=line,
+        excerpt=clean_excerpt(details) or message,
+    )
 
 
 def junit_place(case, details: str) -> tuple[str | None, int | None]:
@@ -170,10 +200,10 @@ def looks_like_pytest(text: str) -> bool:
 
 
 def parse_pytest(text: str) -> ParsedLog:
-    failures = []
+    found = Found()
     explained: Counter[str] = Counter()
     for heading, block in pytest_blocks(text):
-        failures.append(pytest_failure(f"F{len(failures) + 1}", heading, block))
+        found.add(partial(pytest_failure, heading=heading, block=block))
         explained[re.sub(r"^ERROR (at \w+ of|collecting) ", "", heading)] += 1
 
     # `--tb=no` and `--tb=line` leave some failures only in the short summary.
@@ -187,39 +217,41 @@ def parse_pytest(text: str) -> ParsedLog:
             if explained[name]:
                 explained[name] -= 1
                 continue
-            failures.append(
-                Failure(
-                    id=f"F{len(failures) + 1}",
-                    test_name=redact(name),
-                    error_type=error_type_of(message),
-                    message=redact(message),
-                    file=path,
-                    excerpt=redact(line),
-                )
-            )
+            found.add(partial(summary_failure, name=name, path=path, message=message, line=line))
 
     totals = PYTEST_TOTALS.findall(text)
+    warnings = found.warnings()
     if not totals:
-        warnings = ["The log has no final pytest totals line, so the run may have been cut short."]
-        outcome = "failures_found" if failures else "unrecognized"
-        return ParsedLog(format="pytest", outcome=outcome, failures=failures, warnings=warnings)
+        warnings.append("The log has no final pytest totals line, so the run may have been cut short.")
+        outcome = "failures_found" if found.total else "unrecognized"
+        return ParsedLog(format="pytest", outcome=outcome, failures=found.failures, warnings=warnings)
 
     # pytest's own count is an independent check on this parser.
     counts = {word.rstrip("s"): int(n) for n, word in re.findall(r"(\d+) ([a-z ]+)", totals[-1])}
     expected = counts.get("failed", 0) + counts.get("error", 0)
-    warnings = []
-    if expected != len(failures):
+    if expected != found.total:
         warnings.append(
-            f"pytest reported {expected} failures or errors, but {len(failures)} were found in the log."
+            f"pytest reported {expected} failures or errors, but {found.total} were found in the log."
         )
-    if failures:
+    if found.total:
         outcome = "failures_found"
     elif expected == 0 and counts.get("passed", 0) > 0:
         outcome = "passed"
     else:
         outcome = "unrecognized"
         warnings = warnings or ["No test passed or failed in this run, so there is nothing to judge."]
-    return ParsedLog(format="pytest", outcome=outcome, failures=failures, warnings=warnings)
+    return ParsedLog(format="pytest", outcome=outcome, failures=found.failures, warnings=warnings)
+
+
+def summary_failure(failure_id: str, name: str, path: str, message: str, line: str) -> Failure:
+    return Failure(
+        id=failure_id,
+        test_name=redact(name),
+        error_type=error_type_of(message),
+        message=redact(message),
+        file=path,
+        excerpt=redact(line),
+    )
 
 
 def pytest_blocks(text: str) -> list[tuple[str, list[str]]]:
@@ -288,21 +320,21 @@ JAVA_FRAME = re.compile(r"at .*\((\w+\.(?:java|kt|scala)):(\d+)\)")
 
 
 def parse_stack_traces(text: str) -> ParsedLog:
-    failures = []
+    found = Found()
     for trace in python_traces(text):
         error = list(PYTHON_TRACE.finditer(trace))[-1]
         place = best_place(python_places(error.group(0)))
-        failures.append(trace_failure(len(failures) + 1, error, trace, place))
+        found.add(partial(trace_failure, error=error, excerpt=trace, place=place))
     for match in JAVA_TRACE.finditer(text):
         frame = JAVA_FRAME.search(match.group(0))  # Java prints the raising frame first
         place = (frame.group(1), int(frame.group(2))) if frame else (None, None)
-        failures.append(trace_failure(len(failures) + 1, match, match.group(0), place))
-    if failures:
+        found.add(partial(trace_failure, error=match, excerpt=match.group(0), place=place))
+    if found.total:
         return ParsedLog(
             format="stack_trace",
             outcome="failures_found",
-            failures=failures,
-            warnings=["Only stack traces were found, so test names are unknown."],
+            failures=found.failures,
+            warnings=["Only stack traces were found, so test names are unknown.", *found.warnings()],
         )
     return ParsedLog(
         format="unknown",
@@ -327,10 +359,10 @@ def python_traces(text: str) -> list[str]:
 
 
 def trace_failure(
-    number: int, error: re.Match, excerpt: str, place: tuple[str | None, int | None]
+    failure_id: str, error: re.Match, excerpt: str, place: tuple[str | None, int | None]
 ) -> Failure:
     return Failure(
-        id=f"F{number}",
+        id=failure_id,
         test_name="unknown test",
         error_type=error.group("error"),
         message=redact(error.group("message") or ""),

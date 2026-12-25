@@ -66,6 +66,7 @@ flowchart LR
   repeatable, free, and still there when the AI service is down.
 - **"Nothing found" is not "passed".** A log counts as passed only if it shows that tests ran and none failed.
 - **Same error, one explanation.** If 200 tests fail at the same line with the same message, the AI is asked once.
+- **At most 500 failures are listed and two logs are read at a time.** This keeps memory use within limits.
 - **At most 10 different errors go to the AI per upload.** The report says so when there were more.
 
 ## Before you upload a real log
@@ -73,6 +74,32 @@ flowchart LR
 Parts of the log are sent to Anthropic unless you use `?explain=false`. Common secrets such as passwords,
 tokens and private keys are hidden first, but no pattern catches everything. Check your company's rules
 before uploading work logs. The API has no login, so the compose file only opens it to your own computer.
+
+## Run it on a local Kubernetes cluster
+
+You need Docker, [kind](https://kind.sigs.k8s.io/) and `kubectl`.
+
+```bash
+kind create cluster
+docker build -t log-analyzer:0.1.0 .
+kind load docker-image log-analyzer:0.1.0      # the cluster cannot see your local images
+
+# Optional: turns on the AI explanation. .env must contain your key.
+kubectl create secret generic log-analyzer --from-env-file=.env
+
+kubectl apply -f k8s/
+kubectl rollout status deployment/log-analyzer
+kubectl port-forward service/log-analyzer 8000:80
+```
+
+Then open <http://localhost:8000/docs>. If docker compose is still running, stop it first, because it uses the
+same port. To remove everything, run `kind delete cluster`.
+
+- **Two copies** run behind one Service, so one can be replaced while the other answers.
+- **Updates wait for running requests**, because an AI answer can take minutes.
+- **The key is a Secret made by command**, not a file in this repository.
+- After changing the ConfigMap or the Secret, run `kubectl rollout restart deployment/log-analyzer`.
+  Running copies do not pick up the change by themselves.
 
 ## Settings
 

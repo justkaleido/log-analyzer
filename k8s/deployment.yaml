@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: log-analyzer
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: log-analyzer
+  template:
+    metadata:
+      labels:
+        app: log-analyzer
+    spec:
+      # The app never talks to Kubernetes, so it gets no access to it.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # the "analyzer" user from the Dockerfile
+        seccompProfile:
+          type: RuntimeDefault
+      # An AI answer can take minutes. Let running requests finish before a
+      # pod is replaced.
+      terminationGracePeriodSeconds: 250
+      containers:
+        - name: app
+          image: log-analyzer:0.1.0
+          imagePullPolicy: IfNotPresent # use the image loaded into the local cluster
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: log-analyzer
+                optional: true # without a key the app still lists the failures
+            # Last, so it wins if the Secret also contains ANALYZER_MODEL.
+            - configMapRef:
+                name: log-analyzer
+          # Not ready: no traffic is sent to the pod.
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+          # Not alive: the pod is restarted. Slower on purpose, so that a busy
+          # pod is not killed.
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5 # time for the Service to stop sending new requests
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: # uploads over 1 MB are written here while they are read
+            sizeLimit: 256Mi

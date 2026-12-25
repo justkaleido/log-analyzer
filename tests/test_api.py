@@ -1,9 +1,13 @@
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.models import Analysis
 
 SAMPLES = Path(__file__).parent / "samples"
 client = TestClient(main.app)
@@ -15,6 +19,26 @@ def upload(content: bytes, **params):
 
 def test_health():
     assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_health_answers_while_every_worker_thread_is_busy(monkeypatch):
+    release = Event()
+
+    def slow_explain(failures):
+        release.wait(10)
+        return Analysis(status="skipped")
+
+    monkeypatch.setattr(main, "explain_failures", slow_explain)
+    log = (SAMPLES / "pytest_failures.txt").read_bytes()
+    with TestClient(main.app) as busy, ThreadPoolExecutor(60) as pool:
+        uploads = [pool.submit(busy.post, "/analyze", files={"file": ("a", log)}) for _ in range(50)]
+        try:
+            time.sleep(1)
+            health = pool.submit(busy.get, "/health")
+            assert health.result(timeout=3).status_code == 200
+        finally:
+            release.set()
+        assert all(upload.result().status_code == 200 for upload in uploads)
 
 
 def test_upload_returns_the_failures():
